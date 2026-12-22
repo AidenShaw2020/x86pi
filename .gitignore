@@ -42,3 +42,10 @@ HANDOFF*.md
 
 # The Raspberry Pi firmware is a card file, not a build product.
 !sdcard/start.elf
+
+# Local inputs and build outputs
+/sdcard/386/bios.bin
+/sdcard/386/vgabios.bin
+/__pycache__/
+/*.zip
+/kernel8.img

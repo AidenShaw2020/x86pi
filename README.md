@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/AidenShaw2020/x86pi?label=release"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
   <img alt="Raspberry Pi 3" src="https://img.shields.io/badge/board-Raspberry%20Pi%203-c51a4a">
 </p>
@@ -127,8 +126,8 @@ and pins with nothing on them do nothing.
 
 ## Getting started
 
-1. Download `x86pi-sdcard-*.zip` from the [latest release](../../releases/latest).
-2. Unpack it onto the root of the SD card.
+1. Run the [local Builder](#local-builder) to create a private SD ZIP.
+2. Unpack it onto the root of the card. Back up your existing configuration first.
 3. Copy your disk images into the card's `386` folder and name the boot disk in
    `386/config.ini` (`hda=` for a hard disk, `fda=` for a floppy) - or start without
    one and choose it with **Win+F12**.
@@ -227,6 +226,32 @@ motherboard header has one built in, a GPIO pin does not.
 **Serial console** (development builds only) - PL011 on GPIO14 TX (pin 8) and GPIO15
 RX (pin 10), 115200 8N1.
 
+## Local Builder
+
+Use a fresh checkout, Python 3.10+, Git and Docker with Linux containers. On Windows double-click **Builder.cmd**. On Linux install Python 3, Tk (python3-tk), Git and Docker, then run **sh Builder.sh**, or the command line below. No administrator access or raw disk writes are needed by the scripts.
+
+    python build_card.py x86pi.zip --download-roms
+    python build_card.py original.zip --rom-dir /path/to/386 --reproduce
+    python build_card.py local.zip --rom-dir /path/to/386 --kernel /path/to/kernel8.img
+
+The first command compiles locally and fetches two ROMs from the pinned upstream FRANK revision. The second uses existing files and sets the original RTC build timestamp for v1.0.2. It rejects a different kernel hash. The third accepts your own trusted kernel without validating its version. The scripts never copy personal disks. Preserve your old 386/config.ini and disk images when upgrading.
+
+Circle 6177984e30fac5e65582d171d43f1563368a94ac is fetched and checked by the build. X86Pi patches and the complete kernel sources are in this tree. Change the source and build again without --reproduce to relink a modified Nuked OPL3. The Docker toolchain uses Debian 12 packages and may change with updates.
+
+### Write an SD card
+
+Review the [local build notice](BUILD-NOTICE.md) and license viewer before starting. The build step only creates the SD file ZIP. Back up existing media and do not overwrite personal files.
+
+1. For a prepared card, use **Scan**, choose an empty FAT32 or exFAT volume, confirm the model and capacity, then **Write files & verify**. Linux expects a writable volume mounted below /media, /run/media or /mnt. The usual Windows and Linux storage tools must be available. If an adapter is not detected, unzip the file ZIP directly to the root of your own blank card.
+2. For a full rewrite, **Create image ZIP** builds a separate archive with a 3 GiB MBR image and a FAT32 partition. In [Raspberry Pi Imager](https://www.raspberrypi.com/software/) choose **Use custom** and select this image ZIP (or its extracted X86Pi.img). Use a card of 4 GB or more. Check the target before confirming. The entire device will be erased. Leave verification on and skip OS customisation. Extra capacity stays unallocated.
+3. Safely eject the card. Add your own licensed disk images under 386 and set the boot disk in config.ini as described above.
+
+The flash image can also be generated using python card_tools.py x86pi.zip X86Pi-Flash.zip. Use a new filename. Never send the ordinary file ZIP to a raw image writer.
+
+### ROMs and distribution
+
+Both ROMs are external inputs, verified against the SHA-256 values in rom_inputs.py. The optional download uses [FRANK 386](https://github.com/rh1tech/frank-386/tree/0a662fe6189b567da37ea9c4f2a2ba79b8405643/386). Use it only where authorized. The binaries identify a modified SeaBIOS build. Its complete corresponding sources have not been established. Keep generated cards private. Do not upload disk images or ROMs to this repository.
+
 ## Building
 
 The build runs in Docker, so Docker is all the host needs.
@@ -305,8 +330,14 @@ compatible with the GPL: FRANK 386's sources are MIT
 [`src/tsf/tsf.h`](src/tsf/tsf.h)), inih BSD 3-Clause, and Circle's files in
 `platform/circle/patches` GPL-3.0.
 
-The SD card files are redistributed under their own terms: `bios.bin` and
-`vgabios.bin` are SeaBIOS and SeaVGABIOS builds (LGPL-3.0, source at
+The SD card files have separate terms: `bios.bin` and
+`vgabios.bin` are SeaBIOS and SeaVGABIOS builds (LGPL-3.0, upstream project at
 [seabios.org](https://www.seabios.org/)) as distributed by FRANK 386; `gm.sf2` is
 GeneralUser GS 2.0.3 (`sdcard/386/gm.sf2.LICENSE.txt`); the Raspberry Pi firmware is
 under `sdcard/LICENCE.broadcom`.
+
+## Distribution materials
+
+Include sdcard/LICENSES with the output. inih headers credit Ben Hoyt (2009–2020). Before distributing ROMs, match both binaries to complete buildable sources including local modifications and configuration. The license texts alone do not establish this match.
+
+For a linked kernel, retain the exact Circle revision, build scripts and relinkable inputs for Nuked OPL3. Include notices with standalone kernels too.
