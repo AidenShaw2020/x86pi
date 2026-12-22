@@ -228,7 +228,11 @@ RX (pin 10), 115200 8N1.
 
 ## Local Builder
 
-Use a fresh checkout, Python 3.10+, Git and Docker with Linux containers. On Windows double-click **Builder.cmd**. On Linux install Python 3, Tk (python3-tk), Git and Docker, then run **sh Builder.sh**, or the command line below. No administrator access or raw disk writes are needed by the scripts.
+[Download X86Pi Builder 1.1.0](https://github.com/AidenShaw2020/x86pi/releases/download/builder-v1.1.0/X86Pi-Builder.zip) ([SHA-256](https://github.com/AidenShaw2020/x86pi/releases/download/builder-v1.1.0/X86Pi-Builder.sha256)) and extract it, or use a fresh checkout.
+
+The first screen contains the notice and a license viewer. Accept it to continue. **Stop** takes effect between build steps or card operations. Keep the card connected until the operation ends. A stopped copy may leave incomplete files. Check the card and use an empty volume before retrying. After a successful build, **Open build folder** shows the ZIP. Existing ZIPs are never replaced.
+
+Use Python 3.10+, Git and Docker with Linux containers. On Windows double-click **Builder.cmd**. On Linux install Python 3, Tk (python3-tk), Git and Docker, then run **sh Builder.sh**, or the command line below. No administrator access or raw disk writes are needed by the scripts.
 
     python build_card.py x86pi.zip --download-roms
     python build_card.py original.zip --rom-dir /path/to/386 --reproduce

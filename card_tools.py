@@ -80,7 +80,7 @@ def volumes():
     return found
 
 
-def copy_files(source, dest):
+def copy_files(source, dest, report=print):
     with zipfile.ZipFile(source) as archive:
         names = required_members(archive)
         if archive.testzip() or shutil.disk_usage(dest).free < sum(f.file_size for f in archive.infolist()) + 4194304:
@@ -88,7 +88,8 @@ def copy_files(source, dest):
         ignored = {"System Volume Information", ".Spotlight-V100", ".Trashes", "$RECYCLE.BIN"}
         if any(f.name not in ignored for f in dest.iterdir()):
             raise ValueError("Use an empty, formatted card. No files have been replaced.")
-        for name in names:
+        for i, name in enumerate(names, 1):
+            report(f"Writing {i}/{len(names)}   {name}")
             path = dest / name
             if path.parent != dest:
                 path.parent.mkdir(exist_ok=True)
@@ -99,28 +100,32 @@ def copy_files(source, dest):
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+            report(f"Verifying {i}/{len(names)}   {name}")
             if digest(path) != hashlib.sha256(data).hexdigest():
                 raise IOError("Read-back mismatch: " + name)
             print("Verified", name, flush=True)
 
 
-def install(source, volume):
+def install(source, volume, report=print):
     if volume not in volumes():
         raise ValueError("Card changed. Refresh the selection.")
-    copy_files(source, Path(volume["root"]))
+    copy_files(source, Path(volume["root"]), report)
 
 
-def make_image(source, target):
+def make_image(source, target, report=print):
     if target.exists():
         raise FileExistsError(target)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         stage = Path(tmp).resolve()
         shutil.copyfile(source, stage / "payload.zip")
+        report("Preparing FAT32 tools in Docker")
         subprocess.run(["docker", "build", "-t", "x86pi-card:bookworm", "-"],
                        input=(ROOT / "Card.Dockerfile").read_bytes(), check=True)
+        report("Creating and checking the 3 GiB FAT32 image")
         subprocess.run(["docker", "run", "--rm", "--network=none", "-v", f"{stage}:/out",
                         "-v", f"{Path(__file__).resolve()}:/make.py:ro", "x86pi-card:bookworm",
                         "python3", "/make.py", "--inside"], check=True)
+        report("Saving the verified image ZIP")
         with (stage / "image.zip").open("rb") as inp, target.open("xb") as out:
             shutil.copyfileobj(inp, out)
     print("Image verified:", target, digest(target), flush=True)

@@ -4,7 +4,6 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -12,12 +11,20 @@ from tkinter.scrolledtext import ScrolledText
 import webbrowser
 
 import card_tools as cards
+import build_card
+import builder_style as ui
+import tempfile
+
+
+class Stopped(Exception):
+    pass
+
 
 ROOT = Path(__file__).resolve().parent
 BG, PANEL, CARD = "#091326", "#142846", "#203e63"
 ACCENT, TEXT, MUTED = "#62d9cd", "#f0f7ff", "#b9cde3"
 FONT = "Segoe UI" if os.name == "nt" else "DejaVu Sans"
-STEPS = ("Build type", "Inputs", "Tools", "Review", "Build", "SD card")
+STEPS = ("Disclaimer", "Build type", "Inputs", "Tools", "Review", "Build", "SD card")
 NOTICE = (ROOT / "BUILD-NOTICE.md").read_text("utf-8")
 
 
@@ -29,6 +36,9 @@ class Wizard:
         app.minsize(850, 620)
         app.configure(bg=BG)
         app.protocol("WM_DELETE_WINDOW", self.close)
+        app.builder_theme = ("X86Pi", PANEL, CARD, TEXT, ACCENT, FONT)
+        ui.style_caption(app, PANEL, TEXT)
+        ui.style_fields(app, BG, CARD, TEXT, ACCENT, MUTED)
         self.busy = False
         self.events = queue.Queue()
         self.mode = tk.StringVar(value="original")
@@ -49,13 +59,13 @@ class Wizard:
         app.iconphoto(True, self.logo)
         tk.Label(side, image=self.logo, bg=BG).pack(pady=(20, 6))
         self.label(side, "X86Pi", 17, ACCENT, True).pack()
-        self.label(side, "PI 3  /  LOCAL BUILD", 9, MUTED, True).pack(pady=(2, 20))
+        self.label(side, "PI 3  /  BUILDER 1.1.0", 9, MUTED, True).pack(pady=(2, 20))
         self.nav = []
         for i, title in enumerate(STEPS):
             item = self.label(side, f"  {i+1:02}    {title}", 11, TEXT, True)
             item.pack(fill="x", padx=12, pady=3, ipady=8)
             self.nav.append(item)
-        self.button(side, "Licenses & notice", self.licenses).pack(side="bottom", pady=20)
+        self.license_button = self.button(side, "Licenses & notice", self.licenses)
         panel = tk.Frame(app, bg=PANEL)
         panel.pack(fill="both", expand=True)
         footer = tk.Frame(panel, bg=PANEL)
@@ -68,7 +78,8 @@ class Wizard:
             side="bottom", anchor="w", padx=26, pady=4)
         self.body = tk.Frame(panel, bg=PANEL)
         self.body.pack(fill="both", expand=True, padx=26, pady=(22, 4))
-        self.show(0)
+        self.folder = self.button(footer, "Open build folder", self.open_folder)
+        self.show(-1)
         app.after(100, self.poll)
 
     def label(self, parent, text, size=10, color=TEXT, bold=False, **kw):
@@ -106,12 +117,14 @@ class Wizard:
     def reader(self, parent, height=10):
         box = ScrolledText(parent, wrap="word", bg=BG, fg=TEXT, relief="flat",
                            font=(FONT, 10), padx=12, pady=10, height=height)
+        ui.style_log(box, CARD, ACCENT, TEXT)
         box.pack(fill="both", expand=True, pady=8)
         return box
 
     def licenses(self):
         win = tk.Toplevel(self.app)
         win.title("X86Pi  |  Licenses & notice")
+        ui.style_caption(win, PANEL, TEXT)
         win.geometry("740x540")
         win.configure(bg=PANEL, padx=18, pady=14)
         paths = [ROOT / "BUILD-NOTICE.md", ROOT / "LICENSE", ROOT / "sdcard/LICENCE.broadcom",
@@ -130,17 +143,35 @@ class Wizard:
         load()
 
     def show(self, step):
+        if self.busy:
+            return
         self.step = step
+        self.license_button.pack_forget()
+        self.folder.pack_forget()
+        self.back.config(text="Back", command=lambda: self.show(self.step-1))
+        if step == -1:
+            self.license_button.pack(side="bottom", pady=20)
+        elif step == 5:
+            self.folder.pack(side="left", padx=8)
         for child in self.body.winfo_children():
             child.destroy()
         for i, label in enumerate(self.nav):
-            label.config(bg=CARD if i == step else BG, fg=ACCENT if i == step else MUTED)
+            label.config(bg=CARD if i == step+1 else BG, fg=ACCENT if i == step+1 else MUTED)
         self.info.set("")
-        self.next.config(text=("Build ZIP" if step == 3 else "Finish" if step == 5 else "Continue  ›"),
+        self.next.config(command=self.advance, text=("Build ZIP" if step == 3 else "Finish" if step == 5 else "Continue  ›"),
                          state="normal", bg=ACCENT)
-        self.back.config(state="normal" if 0 < step < 4 else "disabled")
-        self.label(self.body, STEPS[step], 21, TEXT, True).pack(anchor="w", pady=(0, 10))
-        if step == 0:
+        self.back.config(state="normal" if -1 < step < 4 else "disabled")
+        self.label(self.body, STEPS[step+1], 21, TEXT, True).pack(anchor="w", pady=(0, 10))
+        if step == -1:
+            self.choice("I have read the notice and accept the risks of this local build.", self.accept,
+                        command=lambda: self.next.config(state="normal" if self.accept.get() else "disabled",
+                                                         bg=ACCENT if self.accept.get() else CARD))
+            if not self.accept.get():
+                self.next.config(state="disabled", bg=CARD)
+            box = self.reader(self.body)
+            box.insert("end", NOTICE)
+            box.config(state="disabled")
+        elif step == 0:
             self.text("Prepare a Raspberry Pi 3 or 3B+ card locally. You can stop after creating the ZIP.")
             for key, title, desc in [
                 ("original", "Reproduce v1.0.2", "Build with the original clock and verify the resulting kernel against the release SHA-256."),
@@ -151,7 +182,7 @@ class Wizard:
             self.text("No operating system or personal disk image is included.", ACCENT)
         elif step == 1:
             self.field("New SD ZIP", self.output, lambda: filedialog.asksaveasfilename(
-                defaultextension=".zip", initialfile="X86Pi-SD.zip", filetypes=[("ZIP", "*.zip")]))
+                confirmoverwrite=False, defaultextension=".zip", initialfile="X86Pi-SD.zip", filetypes=[("ZIP", "*.zip")]))
             self.choice("Download both ROMs from the pinned FRANK revision", self.fetch,
                         command=lambda: self.show(1))
             if not self.fetch.get():
@@ -176,19 +207,17 @@ class Wizard:
         elif step == 3:
             self.text("Output   "+self.output.get(), TEXT)
             self.text("ROMs   "+("rh1tech/frank-386 • 0a662fe6" if self.fetch.get() else self.rom.get()))
-            self.accept.set(False)
-            self.choice("I have read the notice and accept the risks of this local build.", self.accept,
-                        command=lambda: self.next.config(state="normal" if self.accept.get() else "disabled",
-                                                         bg=ACCENT if self.accept.get() else CARD))
-            self.next.config(state="disabled", bg=CARD)
-            box = self.reader(self.body)
-            box.insert("end", NOTICE)
-            box.config(state="disabled")
+            self.text("Kernel   "+dict(original="Reproduce v1.0.2", current="This checkout", local=self.kernel.get())[self.mode.get()])
+            self.text("The next step creates a new ZIP on this computer. Your card is untouched.", ACCENT)
         elif step == 4:
+            self.meter = ui.Meter(self.body, CARD, ACCENT)
+            self.meter.pack(side="bottom", fill="x", pady=4)
             self.log = self.reader(self.body)
             self.next.config(state="disabled", bg=CARD)
         else:
-            self.text("Verified files   "+str(self.card), TEXT)
+            self.meter = ui.Meter(self.body, CARD, ACCENT)
+            self.meter.pack(side="bottom", fill="x", pady=4)
+            self.text("Verified SD ZIP   "+self.card.name, TEXT)
             self.text("Copy to an empty formatted card", ACCENT)
             self.text("Select a writable removable volume. The Builder refuses existing files, copies the card contents and checks every file.")
             row = tk.Frame(self.body, bg=PANEL)
@@ -210,6 +239,8 @@ class Wizard:
     def advance(self):
         if self.busy:
             return
+        if not self.accept.get():
+            return
         if self.step == 1:
             p = Path(self.output.get()).expanduser()
             if p.suffix.lower() != ".zip" or p.exists():
@@ -226,39 +257,81 @@ class Wizard:
             if not self.accept.get():
                 return
             out = Path(self.output.get())
-            cmd = [sys.executable, "-u", str(ROOT / "build_card.py"), str(out)]
+            cmd = [str(out)]
             cmd += ["--download-roms"] if self.fetch.get() else ["--rom-dir", self.rom.get()]
             if self.mode.get() == "original":
                 cmd.append("--reproduce")
             elif self.mode.get() == "local":
                 cmd.extend(["--kernel", self.kernel.get()])
+            if out.exists():
+                self.show(1)
+                self.info.set("Choose a new ZIP filename. The existing ZIP was preserved.")
+                return
             self.card, self.image = out, None
             self.show(4)
-            self.start("build", lambda: (self.run(cmd), cards.digest(out))[1])
+            self.start("build", lambda: self.run(cmd))
         elif self.step == 5:
             self.close()
         else:
             self.show(self.step+1)
 
+    def open_folder(self):
+        folder = (self.image or self.card).parent
+        if os.name == "nt":
+            os.startfile(str(folder))
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+
+    def report(self, text, log=False):
+        if not log and self.cancel.is_set():
+            raise Stopped()
+        self.events.put(("log" if log else "phase", text))
+
+    def stop(self):
+        token = self.cancel
+        action = self.action
+        def active():
+            return self.busy and self.cancel is token and not token.is_set()
+        title = {"build":"Stop build", "copy":"Stop writing", "image":"Stop image creation"}[action]
+        if ui.confirm(self.app, title+"?", "The current step will finish before stopping.",
+                      title, "Continue", active=active,
+                      warning="The card may be incomplete. Keep it connected until released." if action == "copy" else ""):
+            token.set()
+            self.back.config(state="disabled")
+            self.info.set("Stopping after the current step…")
+
     def run(self, cmd):
-        with subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              text=True, errors="replace") as proc:
-            for line in proc.stdout:
-                self.events.put(("log", line))
-            if proc.wait():
-                raise RuntimeError("Command failed. See the build log.")
+        out = Path(cmd[0])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+            archive = Path(tmp) / "card.zip"
+            build_card.main([str(archive), *cmd[1:]], self.report)
+            checksum = cards.digest(archive)
+            self.report("Saving the card ZIP")
+            with archive.open("rb") as src, out.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            if cards.digest(out) != checksum:
+                raise IOError("Saved ZIP verification failed")
+            return checksum
 
     def start(self, action, fn):
         if self.busy:
             return
         self.busy = True
+        self.action = action
+        self.cancel = threading.Event()
+        self.meter.start()
+        if action != "scan":
+            self.back.config(text="Stop", command=self.stop, state="normal")
         self.next.config(state="disabled")
         self.info.set({"build":"Building the card…", "image":"Creating and verifying FAT32…",
                        "copy":"Writing and checking files. Keep the card connected.", "scan":"Checking volumes…"}[action])
         def worker():
             try:
                 self.events.put((action, fn()))
-            except Exception as err:
+            except Stopped:
+                self.events.put(("stopped", action))
+            except (Exception, SystemExit) as err:
                 self.events.put(("error", str(err)))
         threading.Thread(target=worker, daemon=True).start()
 
@@ -268,20 +341,30 @@ class Wizard:
                 event, value = self.events.get_nowait()
             except queue.Empty:
                 break
-            if event == "log":
+            if event in ("phase", "log"):
+                if event == "phase" and not self.cancel.is_set():
+                    self.info.set(value[:110])
                 if self.step == 4:
-                    self.log.insert("end", value)
+                    self.log.insert("end", value+"\n")
                     self.log.see("end")
                 continue
             self.busy = False
+            self.back.config(text="Back", command=lambda: self.show(self.step-1), state="disabled")
+            self.meter.set(0 if event in ("error","stopped","scan") else 100)
             self.next.config(state="normal", bg=ACCENT)
-            if event == "error":
+            if event == "stopped":
+                self.info.set("Stopped. The card may be incomplete. Check it before retrying." if value=="copy" else "Stopped. Temporary files removed.")
+                if self.step == 4:
+                    self.next.config(text="Retry", command=self.retry)
+                    self.back.config(state="normal")
+            elif event == "error":
                 self.info.set(value[:200])
                 if self.step == 4:
-                    self.next.config(state="disabled")
+                    self.next.config(text="Retry", command=self.retry)
                     self.back.config(state="normal")
                 messagebox.showerror("Could not complete the operation", value)
             elif event == "build":
+                self.folder.pack(side="left", padx=8)
                 self.verified = value
                 self.info.set("ZIP verified. Continue to write a card or close to keep only the ZIP.")
                 self.next.config(text="SD card  ›")
@@ -297,6 +380,10 @@ class Wizard:
             elif event == "copy":
                 self.info.set("Read-back verified. Safely eject your card before removing it.")
         self.app.after(100, self.poll)
+
+    def retry(self):
+        self.show(3)
+        self.advance()
 
     def checked(self):
         if cards.digest(self.card) != self.verified:
@@ -314,19 +401,22 @@ class Wizard:
         if self.busy or self.pick.current() < 0:
             return
         volume = self.volumes[self.pick.current()]
-        if messagebox.askyesno("Confirm card", "Write verified files to this empty card?\n\n"+self.pick.get()+
-                               "\n\nCheck the model and capacity. Back up your card first.", default="no"):
-            self.start("copy", lambda: cards.install(self.checked(), volume))
+        if ui.confirm(self.app, "Write to SD card?", "Copy verified files to this empty card?",
+                      "Write files", detail=self.pick.get(), warning="Check the model and capacity first."):
+            self.start("copy", lambda: cards.install(self.checked(), volume, self.report))
 
     def make(self):
         if self.busy:
             return
-        name = filedialog.asksaveasfilename(initialfile="X86Pi-Flash.zip", defaultextension=".zip",
+        name = filedialog.asksaveasfilename(initialfile="X86Pi-Flash.zip", confirmoverwrite=False, defaultextension=".zip",
                                             filetypes=[("Image ZIP", "*.zip")])
         if name:
             path = Path(name).resolve()
+            if path == self.card or path.exists():
+                self.info.set("Choose a new ZIP filename. Existing files are preserved.")
+                return
             def create():
-                cards.make_image(self.checked(), path)
+                cards.make_image(self.checked(), path, self.report)
                 return path
             self.start("image", create)
 
@@ -346,15 +436,15 @@ class Wizard:
             webbrowser.open("https://www.raspberrypi.com/software/")
             self.info.set("Install Raspberry Pi Imager, then open it and choose Use custom.")
             return
-        if messagebox.askokcancel("Open Raspberry Pi Imager",
-                "Select Use custom and choose:\n"+str(self.image)+
-                "\n\nSelect the correct SD card. Writing erases the entire target. Keep verification enabled.",
-                default="cancel"):
+        if ui.confirm(self.app, "Open Raspberry Pi Imager?", "Choose Use custom and select the image ZIP.",
+                      "Open Imager", detail=str(self.image),
+                      warning="Flashing erases the entire selected card. Keep verification enabled."):
             subprocess.Popen([exe])
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("Operation in progress", "Wait for the operation to finish.")
+            if self.action != "scan" and not self.cancel.is_set():
+                self.stop()
         else:
             self.app.destroy()
 
